@@ -131,7 +131,7 @@ function onEvent(ev) {
   if (ev.kind === 'proc') {             // a real process spawned under one of my commands
     if (ev.h) return;
     procs.push({ n: i, name: ev.detail || '', ang: Math.random() * 6.283, life: 1 }); if (procs.length > 40) procs.shift();
-    heatT[i] = Math.min(1.7, heatT[i] + 0.2); flareT[i] = Math.max(flareT[i], 0.6); acc[i] += 0.3; ET = Math.min(2.4, ET + 0.12);
+    heatT[i] = Math.min(1.7, heatT[i] + 0.2); flareT[i] = Math.max(flareT[i], 0.6); acc[i] += 0.3; emitAcc[i] = Math.min(N * 0.16, emitAcc[i] + N * 0.014); ET = Math.min(2.4, ET + 0.12);
     packets.push({ n: i, t: 0, sp: 0.03, back: false, bend: (Math.random() - 0.5) * 1.2 });
     return;
   }
@@ -150,11 +150,11 @@ function onEvent(ev) {
   if (ticker.length > 40) ticker.pop();
   if (ev.h) return;                     // replayed history: list only, no fireworks
   stamps.push(now);
-  heatT[i] = Math.min(1.7, heatT[i] + 0.5 * w); flareT[i] = 1; acc[i] += w;
+  heatT[i] = Math.min(1.7, heatT[i] + 0.5 * w); flareT[i] = 1; acc[i] += w; emitAcc[i] = Math.min(N * 0.16, emitAcc[i] + N * 0.05 * w);
   ET = Math.min(2.4, ET + 0.4 * w);
-  const np = 2 + Math.round(3 * w);
+  const np = 4 + Math.round(4 * w);
   for (let k = 0; k < np; k++) packets.push({ n: i, t: -k * 0.07, sp: 0.016 + Math.random() * 0.014, back: false, bend: (Math.random() - 0.5) * 0.8 });
-  shocks.push({ n: i, r: 0, a: 0.6 });
+  shocks.push({ n: i, r: 0, a: 1 }, { n: i, r: -16 * S, a: 0.75 });
   if (last >= 0 && last !== i) chains.push({ a: last, b: i, life: 1 });
   last = i; curSys = i; curTool = ev.tool || '';
   if (ev.out) feed(i, `▸ ${ev.tool} · ${fmtBytes(ev.nbytes || 0)}`, ev.out);
@@ -233,15 +233,15 @@ function frame(now) {
   if (sPend.length && now >= sNext) { sShown.push(Object.assign(sPend.shift(), { born: now })); if (sShown.length > 90) sShown.shift(); sNext = now + (sPend.length > 24 ? 16 : 42); }
   for (const k in tele) teleS[k] += (tele[k] - teleS[k]) * Math.min(1, 0.08 * dt);
   while (stamps.length && now - stamps[0] > 60000) stamps.shift();
-  ET *= Math.pow(0.975, dt); E += (ET - E) * Math.min(1, 0.14 * dt);
+  ET *= Math.pow(0.975, dt); E += (ET - E) * Math.min(1, (ET > E ? 0.45 : 0.14) * dt);
   ringPh += dt / 60 * (0.5 + E) * 0.6;
   for (let i = 0; i < NS; i++) {
     heatT[i] *= Math.pow(0.9945, dt); flareT[i] *= Math.pow(0.93, dt);
-    heat[i] += (heatT[i] - heat[i]) * Math.min(1, 0.16 * dt); flare[i] += (flareT[i] - flare[i]) * Math.min(1, 0.22 * dt);
+    heat[i] += (heatT[i] - heat[i]) * Math.min(1, (heatT[i] > heat[i] ? 0.45 : 0.16) * dt); flare[i] += (flareT[i] - flare[i]) * Math.min(1, (flareT[i] > flare[i] ? 0.8 : 0.3) * dt);
     dashPh[i] += dt / 60 * (20 + heat[i] * 90);
-    if (heat[i] > 0.02) {              // steady ribbon whose density follows the node's heat
+    if (heat[i] > 0.02 || emitAcc[i] >= 1) {              // steady ribbon whose density follows the node's heat
       emitAcc[i] += Math.min(1, heat[i]) * N * 0.003 * dt;
-      let k = emitAcc[i] | 0; emitAcc[i] -= k;
+      let k = Math.min(emitAcc[i] | 0, Math.ceil(16 * dt)); emitAcc[i] -= k;
       while (k-- > 0 && nStream < N * 0.5) emitOne(i);
     }
   }
@@ -254,7 +254,7 @@ function frame(now) {
 
   // --- particle field (trails on fx canvas)
   f.globalCompositeOperation = 'source-over';
-  f.fillStyle = `rgba(4,5,12,${0.15 + 0.05 * Math.min(1, E)})`; f.fillRect(0, 0, W, H);
+  f.fillStyle = `rgba(4,5,12,${0.115 + 0.03 * Math.min(1, E)})`; f.fillRect(0, 0, W, H);
   f.globalCompositeOperation = 'lighter';
   const fk = 0.011 / S, spd = (0.32 + E * 0.9) * S, damp = Math.pow(0.93, dt);
   nStream = 0;
@@ -275,13 +275,13 @@ function frame(now) {
     { const v = Math.min(age[i] / 20, life[i] / 30); tier[i] = v < 0.34 ? 0 : v < 0.67 ? 1 : 2; }
     if (life[i] <= 0 || px[i] < -20 || px[i] > W + 20 || py[i] < -20 || py[i] > H + 20) spawn(i);
   }
-  f.lineWidth = Math.max(0.8, 1.05 * S);
   for (let g = -1; g < NS; g++) {
     for (let tr = 0; tr < 3; tr++) {
       const am = tr === 0 ? 0.3 : tr === 1 ? 0.65 : 1;
       f.beginPath();
       for (let i = 0; i < N; i++) if (aff[i] === g && tier[i] === tr) { f.moveTo(ox[i], oy[i]); f.lineTo(px[i], py[i]); }
-      f.strokeStyle = g < 0 ? `rgba(96,128,255,${(0.32 + 0.14 * Math.min(1, E)) * am})` : rgba(g, 0.62 * am);
+      f.lineWidth = Math.max(0.8, (g < 0 ? 1.05 : 1.6) * S);
+      f.strokeStyle = g < 0 ? `rgba(104,136,255,${(0.42 + 0.18 * Math.min(1, E)) * am})` : rgba(g, 0.92 * am);
       f.stroke();
     }
   }
@@ -314,6 +314,15 @@ function frame(now) {
     h.beginPath(); h.moveTo(L.cx, L.cy); h.quadraticCurveTo(c[0], c[1], nd.x, nd.y); h.stroke();
   }
   h.setLineDash([]);
+  h.globalCompositeOperation = 'lighter';
+  for (let i = 0; i < NS; i++) {
+    if (flare[i] < 0.04) continue;
+    const nd = nodes[i], c = ctrl(nd, 0.25), bg = h.createLinearGradient(L.cx, L.cy, nd.x, nd.y);
+    bg.addColorStop(0, `rgba(255,255,255,${flare[i] * 0.5})`); bg.addColorStop(0.35, rgba(i, flare[i] * 0.95)); bg.addColorStop(1, rgba(i, flare[i] * 0.95));
+    h.strokeStyle = bg; h.lineWidth = (1 + flare[i] * 3.4) * S;
+    h.beginPath(); h.moveTo(L.cx, L.cy); h.quadraticCurveTo(c[0], c[1], nd.x, nd.y); h.stroke();
+  }
+  h.globalCompositeOperation = 'source-over';
   for (let k = chains.length - 1; k >= 0; k--) {
     const c = chains[k], A = nodes[c.a], B = nodes[c.b]; c.life -= 0.02 * dt;
     if (c.life <= 0) { chains.splice(k, 1); continue; }
@@ -331,13 +340,13 @@ function frame(now) {
       const tt = Math.max(0, p.t - j * 0.022), q = qpt(nd, c, p.back ? 1 - tt : tt);
       const fa = Math.min(1, p.t * 7, (1 - p.t) * 7);
       h.fillStyle = p.back ? `rgba(255,255,255,${(0.75 - j * 0.12) * fa})` : rgba(p.n, (0.95 - j * 0.15) * fa);
-      h.beginPath(); h.arc(q[0], q[1], Math.max(0.6, (3.2 - j * 0.45) * S), 0, 6.2832); h.fill();
+      h.beginPath(); h.arc(q[0], q[1], Math.max(0.6, (4 - j * 0.55) * S), 0, 6.2832); h.fill();
     }
   }
   for (let k = shocks.length - 1; k >= 0; k--) {
-    const s = shocks[k]; s.r += 2.6 * S * dt; s.a -= 0.028 * dt;
+    const s = shocks[k]; s.r += 3 * S * dt; if (s.r < 0) continue; s.a -= 0.024 * dt;
     if (s.a <= 0) { shocks.splice(k, 1); continue; }
-    h.strokeStyle = rgba(s.n, s.a); h.lineWidth = 2 * S * s.a + 0.4;
+    h.strokeStyle = rgba(s.n, s.a); h.lineWidth = 3.2 * S * s.a + 0.5;
     h.beginPath(); h.arc(nodes[s.n].x, nodes[s.n].y, 8 * S + s.r, 0, 6.2832); h.stroke();
   }
 
@@ -346,12 +355,18 @@ function frame(now) {
   for (let i = 0; i < NS; i++) {
     const nd = nodes[i], nr = (8 + flare[i] * 5 + Math.min(1, heat[i]) * 3) * S, hv = Math.min(1, heat[i]);
     const gr = h.createRadialGradient(nd.x, nd.y, 0, nd.x, nd.y, nr * (2.6 + hv * 2));
-    gr.addColorStop(0, rgba(i, 0.25 + hv * 0.6)); gr.addColorStop(1, rgba(i, 0));
+    gr.addColorStop(0, rgba(i, Math.min(1, 0.3 + hv * 0.7 + flare[i] * 0.3))); gr.addColorStop(1, rgba(i, 0));
     h.fillStyle = gr; h.beginPath(); h.arc(nd.x, nd.y, nr * (2.6 + hv * 2), 0, 6.2832); h.fill();
     h.strokeStyle = rgba(i, 0.45 + hv * 0.55); h.lineWidth = 1.2 * S;
     h.beginPath(); h.arc(nd.x, nd.y, nr, 0, 6.2832); h.stroke();
     h.lineWidth = 2.6 * S; h.beginPath(); h.arc(nd.x, nd.y, nr + 4 * S, -1.5708 + T * (0.4 + i * 0.07), -1.5708 + T * (0.4 + i * 0.07) + 0.6 + hv * 5.4); h.stroke();
     h.fillStyle = rgba(i, 0.35 + hv * 0.65); h.beginPath(); h.arc(nd.x, nd.y, nr * 0.42, 0, 6.2832); h.fill();
+    if (flare[i] > 0.04) {
+      h.fillStyle = `rgba(255,255,255,${flare[i] * 0.9})`; h.beginPath(); h.arc(nd.x, nd.y, nr * 0.5, 0, 6.2832); h.fill();
+      h.strokeStyle = rgba(i, flare[i]); h.lineWidth = 1.6 * S; h.beginPath();
+      for (let j = 0; j < 12; j++) { const a = j * 0.5236 + T * 0.6 + i, r0 = nr * 1.5, r1 = nr * (1.5 + flare[i] * (j % 2 ? 2.4 : 1.4)); h.moveTo(nd.x + Math.cos(a) * r0, nd.y + Math.sin(a) * r0); h.lineTo(nd.x + Math.cos(a) * r1, nd.y + Math.sin(a) * r1); }
+      h.stroke();
+    }
   }
   h.globalCompositeOperation = 'source-over';
   if (showText) for (let i = 0; i < NS; i++) {
@@ -377,8 +392,10 @@ function frame(now) {
   const cr = L.core, pulse = 1 + Math.sin(T * 3) * 0.02 + Math.min(1, E) * 0.08;
   const cg2 = h.createRadialGradient(0, 0, 0, 0, 0, cr * 1.5 * pulse);
   const ci = curSys < 0 ? 0 : curSys, mix = Math.min(1, E);
-  cg2.addColorStop(0, `rgba(160,180,255,${0.10 + mix * 0.22})`); cg2.addColorStop(0.55, rgba(ci, 0.05 + mix * 0.16)); cg2.addColorStop(1, 'rgba(0,0,0,0)');
+  cg2.addColorStop(0, `rgba(160,180,255,${0.12 + mix * 0.3})`); cg2.addColorStop(0.55, rgba(ci, 0.06 + mix * 0.24)); cg2.addColorStop(1, 'rgba(0,0,0,0)');
   h.fillStyle = cg2; h.beginPath(); h.arc(0, 0, cr * 1.5 * pulse, 0, 6.2832); h.fill();
+  { let fm = 0; for (let i = 0; i < NS; i++) fm = Math.max(fm, flare[i]);
+    if (fm > 0.04) { const bl = h.createRadialGradient(0, 0, cr * 0.2, 0, 0, cr * 1.25); bl.addColorStop(0, `rgba(255,255,255,${fm * 0.32})`); bl.addColorStop(1, 'rgba(255,255,255,0)'); h.fillStyle = bl; h.beginPath(); h.arc(0, 0, cr * 1.25, 0, 6.2832); h.fill(); } }
   const BARS = 90; h.lineWidth = Math.max(1, cr * 0.035);
   for (let k = 0; k < BARS; k++) {
     const a = k / BARS * 6.2832 - 1.5708 + T * 0.05, seg = k / BARS * NS, i0 = seg | 0, i1 = (i0 + 1) % NS, fr = seg - i0;
