@@ -40,7 +40,8 @@ const tele = { cpu: 0, mem: 0, net: 0, disk: 0 }, teleS = { cpu: 0, mem: 0, net:
 const procs = [], sPend = [], sShown = [];
 // events push targets; the drawn values ease toward them so nothing snaps
 const heatT = new Float32Array(NS), flareT = new Float32Array(NS), dashPh = new Float32Array(NS);
-let ET = 0, ringPh = 0;
+let ET = 0, ringPh = 0, linkS = 0, nStream = 0;
+const emitAcc = new Float32Array(NS);
 function feed(i, head, text) {
   if (!text) return;
   sPend.push({ i, t: head, head: true });
@@ -60,14 +61,18 @@ function spawn(i) {
   px[i] = ox[i] = L.cx + Math.cos(a) * L.rx * r; py[i] = oy[i] = L.cy + Math.sin(a) * L.ry * r;
   vx[i] = vy[i] = 0; life[i] = 200 + Math.random() * 500; aff[i] = -1; age[i] = 0;
 }
-function burst(n, w) {
-  const k = Math.min(N, Math.round(N * 0.11 * w)), nd = nodes[n];
-  const dx = nd.x - L.cx, dy = nd.y - L.cy, d = Math.hypot(dx, dy) || 1;
-  for (let j = 0; j < k; j++) {
-    const i = (Math.random() * N) | 0, sp = (2 + Math.random() * 5) * S, j2 = (Math.random() - 0.5) * 1.1;
+// One particle joins the stream to node n. Only idle ambient particles are recruited (preferring
+// ones that are already faded), so a running stream is never yanked back to the core.
+function emitOne(n) {
+  let i = -1;
+  for (let t = 0; t < 6; t++) { const c = (Math.random() * N) | 0; if (aff[c] < 0 && (tier[c] < 2 || t > 3)) { i = c; break; } }
+  if (i < 0) return;
+  const nd = nodes[n], dx = nd.x - L.cx, dy = nd.y - L.cy, d = Math.hypot(dx, dy) || 1;
+  {
+    const sp = (2 + Math.random() * 4) * S, j2 = (Math.random() - 0.5) * 1.1;
     px[i] = ox[i] = L.cx + (Math.random() - 0.5) * L.core * 0.8; py[i] = oy[i] = L.cy + (Math.random() - 0.5) * L.core * 0.8;
     vx[i] = (dx / d) * sp - (dy / d) * sp * j2; vy[i] = (dy / d) * sp + (dx / d) * sp * j2;
-    aff[i] = n; life[i] = 110 + Math.random() * 160; age[i] = 0;
+    aff[i] = n; life[i] = 110 + Math.random() * 160; age[i] = 0; nStream++;
   }
 }
 
@@ -149,8 +154,7 @@ function onEvent(ev) {
   ET = Math.min(2.4, ET + 0.4 * w);
   const np = 2 + Math.round(3 * w);
   for (let k = 0; k < np; k++) packets.push({ n: i, t: -k * 0.07, sp: 0.016 + Math.random() * 0.014, back: false, bend: (Math.random() - 0.5) * 0.8 });
-  shocks.push({ n: i, r: 0, a: 1 });
-  burst(i, w);
+  shocks.push({ n: i, r: 0, a: 0.6 });
   if (last >= 0 && last !== i) chains.push({ a: last, b: i, life: 1 });
   last = i; curSys = i; curTool = ev.tool || '';
   if (ev.out) feed(i, `▸ ${ev.tool} · ${fmtBytes(ev.nbytes || 0)}`, ev.out);
@@ -232,10 +236,16 @@ function frame(now) {
   ET *= Math.pow(0.975, dt); E += (ET - E) * Math.min(1, 0.14 * dt);
   ringPh += dt / 60 * (0.5 + E) * 0.6;
   for (let i = 0; i < NS; i++) {
-    heatT[i] *= Math.pow(0.988, dt); flareT[i] *= Math.pow(0.9, dt);
+    heatT[i] *= Math.pow(0.9945, dt); flareT[i] *= Math.pow(0.93, dt);
     heat[i] += (heatT[i] - heat[i]) * Math.min(1, 0.16 * dt); flare[i] += (flareT[i] - flare[i]) * Math.min(1, 0.22 * dt);
     dashPh[i] += dt / 60 * (20 + heat[i] * 90);
+    if (heat[i] > 0.02) {              // steady ribbon whose density follows the node's heat
+      emitAcc[i] += Math.min(1, heat[i]) * N * 0.003 * dt;
+      let k = emitAcc[i] | 0; emitAcc[i] -= k;
+      while (k-- > 0 && nStream < N * 0.5) emitOne(i);
+    }
   }
+  linkS += ((link ? 1 : 0) - linkS) * Math.min(1, 0.05 * dt);
   if (now - lastCol > 400) {
     lastCol = now; histHead = (histHead + 1) % HCOLS;
     for (let i = 0; i < NS; i++) { hist[i][histHead] = Math.min(1, acc[i] * 0.55 + heat[i] * 0.35); acc[i] = 0; }
@@ -247,7 +257,9 @@ function frame(now) {
   f.fillStyle = `rgba(4,5,12,${0.15 + 0.05 * Math.min(1, E)})`; f.fillRect(0, 0, W, H);
   f.globalCompositeOperation = 'lighter';
   const fk = 0.011 / S, spd = (0.32 + E * 0.9) * S, damp = Math.pow(0.93, dt);
+  nStream = 0;
   for (let i = 0; i < N; i++) {
+    if (aff[i] >= 0) nStream++;
     ox[i] = px[i]; oy[i] = py[i];
     const x = px[i], y = py[i], dx = x - L.cx, dy = y - L.cy, d = Math.hypot(dx / L.rx, dy / L.ry) + 0.001;
     const a = Math.sin(x * fk + T * 0.31) * 1.7 + Math.cos(y * fk * 1.3 - T * 0.23) * 1.7 + Math.sin((x + y) * fk * 0.6 + T * 0.13) * 1.2;
@@ -388,9 +400,9 @@ function frame(now) {
     h.lineWidth = Math.max(1.5, cr * 0.05); h.strokeStyle = 'rgba(120,140,255,0.14)'; h.beginPath(); h.arc(0, 0, R2, a0, a0 + span); h.stroke();
     h.strokeStyle = colr; h.globalAlpha = 0.85; h.beginPath(); h.arc(0, 0, R2, a0, a0 + span * Math.max(0.02, Math.min(1, teleS[k]))); h.stroke(); h.globalAlpha = 1;
   }
-  if (link) {
+  if (linkS > 0.01) {
     h.setLineDash([cr * 0.12, cr * 0.07]); h.lineDashOffset = -T * cr * 0.9; h.lineWidth = Math.max(1.2, cr * 0.03);
-    h.strokeStyle = 'rgba(60,242,160,0.8)'; h.beginPath(); h.arc(0, 0, cr * 1.06, 0, 6.2832); h.stroke(); h.setLineDash([]);
+    h.strokeStyle = `rgba(60,242,160,${0.8 * linkS})`; h.beginPath(); h.arc(0, 0, cr * 1.06, 0, 6.2832); h.stroke(); h.setLineDash([]);
   }
   h.restore(); h.globalCompositeOperation = 'source-over';
   if (showText && cr > 40) {
