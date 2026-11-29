@@ -38,6 +38,9 @@ let live = false, demo = false, redact = true, showText = true, t0 = performance
 let link = false, outOn = true, sNext = 0;
 const tele = { cpu: 0, mem: 0, net: 0, disk: 0 }, teleS = { cpu: 0, mem: 0, net: 0, disk: 0 };
 const procs = [], sPend = [], sShown = [];
+// events push targets; the drawn values ease toward them so nothing snaps
+const heatT = new Float32Array(NS), flareT = new Float32Array(NS), dashPh = new Float32Array(NS);
+let ET = 0, ringPh = 0;
 function feed(i, head, text) {
   if (!text) return;
   sPend.push({ i, t: head, head: true });
@@ -50,12 +53,12 @@ const nodes = SYS.map(() => ({ x: 0, y: 0, a: 0 }));
 // ---------- particles ----------
 const NMAX = 2600;
 const px = new Float32Array(NMAX), py = new Float32Array(NMAX), ox = new Float32Array(NMAX), oy = new Float32Array(NMAX),
-      vx = new Float32Array(NMAX), vy = new Float32Array(NMAX), life = new Float32Array(NMAX), aff = new Int8Array(NMAX);
+      vx = new Float32Array(NMAX), vy = new Float32Array(NMAX), life = new Float32Array(NMAX), aff = new Int8Array(NMAX), age = new Float32Array(NMAX), tier = new Uint8Array(NMAX);
 let N = 0;
 function spawn(i) {
   const a = Math.random() * 6.283, r = (0.25 + Math.random() * 0.95);
   px[i] = ox[i] = L.cx + Math.cos(a) * L.rx * r; py[i] = oy[i] = L.cy + Math.sin(a) * L.ry * r;
-  vx[i] = vy[i] = 0; life[i] = 200 + Math.random() * 500; aff[i] = -1;
+  vx[i] = vy[i] = 0; life[i] = 200 + Math.random() * 500; aff[i] = -1; age[i] = 0;
 }
 function burst(n, w) {
   const k = Math.min(N, Math.round(N * 0.11 * w)), nd = nodes[n];
@@ -64,7 +67,7 @@ function burst(n, w) {
     const i = (Math.random() * N) | 0, sp = (2 + Math.random() * 5) * S, j2 = (Math.random() - 0.5) * 1.1;
     px[i] = ox[i] = L.cx + (Math.random() - 0.5) * L.core * 0.8; py[i] = oy[i] = L.cy + (Math.random() - 0.5) * L.core * 0.8;
     vx[i] = (dx / d) * sp - (dy / d) * sp * j2; vy[i] = (dy / d) * sp + (dx / d) * sp * j2;
-    aff[i] = n; life[i] = 110 + Math.random() * 160;
+    aff[i] = n; life[i] = 110 + Math.random() * 160; age[i] = 0;
   }
 }
 
@@ -123,7 +126,7 @@ function onEvent(ev) {
   if (ev.kind === 'proc') {             // a real process spawned under one of my commands
     if (ev.h) return;
     procs.push({ n: i, name: ev.detail || '', ang: Math.random() * 6.283, life: 1 }); if (procs.length > 40) procs.shift();
-    heat[i] = Math.min(1.7, heat[i] + 0.2); flare[i] = Math.max(flare[i], 0.6); acc[i] += 0.3; E = Math.min(2.4, E + 0.12);
+    heatT[i] = Math.min(1.7, heatT[i] + 0.2); flareT[i] = Math.max(flareT[i], 0.6); acc[i] += 0.3; ET = Math.min(2.4, ET + 0.12);
     packets.push({ n: i, t: 0, sp: 0.03, back: false, bend: (Math.random() - 0.5) * 1.2 });
     return;
   }
@@ -134,7 +137,7 @@ function onEvent(ev) {
     const n = last >= 0 ? last : i;
     feed(n, `◂ ${ev.tool} · ${fmtBytes(ev.bytes || 0)}`, ev.out);
     for (let k = 0; k < 3; k++) packets.push({ n, t: -k * 0.12, sp: 0.02 + Math.random() * 0.012, back: true, bend: (Math.random() - 0.5) * 0.7 });
-    E = Math.min(2.4, E + 0.12);
+    ET = Math.min(2.4, ET + 0.12);
     return;
   }
   total++; count[i]++;
@@ -142,8 +145,8 @@ function onEvent(ev) {
   if (ticker.length > 40) ticker.pop();
   if (ev.h) return;                     // replayed history: list only, no fireworks
   stamps.push(now);
-  heat[i] = Math.min(1.7, heat[i] + 0.5 * w); flare[i] = 1; acc[i] += w;
-  E = Math.min(2.4, E + 0.4 * w);
+  heatT[i] = Math.min(1.7, heatT[i] + 0.5 * w); flareT[i] = 1; acc[i] += w;
+  ET = Math.min(2.4, ET + 0.4 * w);
   const np = 2 + Math.round(3 * w);
   for (let k = 0; k < np; k++) packets.push({ n: i, t: -k * 0.07, sp: 0.016 + Math.random() * 0.014, back: false, bend: (Math.random() - 0.5) * 0.8 });
   shocks.push({ n: i, r: 0, a: 1 });
@@ -199,7 +202,7 @@ function ramp(v) {
   const i = v | 0, k = v - i, a = STOPS[i], b = STOPS[i + 1];
   return `rgb(${(a[0] + (b[0] - a[0]) * k) | 0},${(a[1] + (b[1] - a[1]) * k) | 0},${(a[2] + (b[2] - a[2]) * k) | 0})`;
 }
-const fmtBytes = b => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
+const fmtBytes = b => (b = Math.round(b)) < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(1) + ' KB' : (b / 1048576).toFixed(2) + ' MB';
 const pad = n => String(n).padStart(2, '0');
 const GL = '░▒▓█▚▞▙▟01<>/\\#$%&*+=';
 function scramble(s, born, now) {
@@ -226,8 +229,13 @@ function frame(now) {
   if (sPend.length && now >= sNext) { sShown.push(Object.assign(sPend.shift(), { born: now })); if (sShown.length > 90) sShown.shift(); sNext = now + (sPend.length > 24 ? 16 : 42); }
   for (const k in tele) teleS[k] += (tele[k] - teleS[k]) * Math.min(1, 0.08 * dt);
   while (stamps.length && now - stamps[0] > 60000) stamps.shift();
-  E *= Math.pow(0.975, dt);
-  for (let i = 0; i < NS; i++) { heat[i] *= Math.pow(0.988, dt); flare[i] *= Math.pow(0.9, dt); }
+  ET *= Math.pow(0.975, dt); E += (ET - E) * Math.min(1, 0.14 * dt);
+  ringPh += dt / 60 * (0.5 + E) * 0.6;
+  for (let i = 0; i < NS; i++) {
+    heatT[i] *= Math.pow(0.988, dt); flareT[i] *= Math.pow(0.9, dt);
+    heat[i] += (heatT[i] - heat[i]) * Math.min(1, 0.16 * dt); flare[i] += (flareT[i] - flare[i]) * Math.min(1, 0.22 * dt);
+    dashPh[i] += dt / 60 * (20 + heat[i] * 90);
+  }
   if (now - lastCol > 400) {
     lastCol = now; histHead = (histHead + 1) % HCOLS;
     for (let i = 0; i < NS; i++) { hist[i][histHead] = Math.min(1, acc[i] * 0.55 + heat[i] * 0.35); acc[i] = 0; }
@@ -251,15 +259,19 @@ function frame(now) {
       if (td < 14 * S) life[i] = Math.min(life[i], 12);
     } else if (d > 1.25) { ax -= dx / (L.rx * d) * 0.12; ay -= dy / (L.ry * d) * 0.12; }
     vx[i] = (vx[i] + ax * spd * dt) * damp; vy[i] = (vy[i] + ay * spd * dt) * damp;
-    px[i] += vx[i] * dt; py[i] += vy[i] * dt; life[i] -= dt;
+    px[i] += vx[i] * dt; py[i] += vy[i] * dt; life[i] -= dt; age[i] += dt;
+    { const v = Math.min(age[i] / 20, life[i] / 30); tier[i] = v < 0.34 ? 0 : v < 0.67 ? 1 : 2; }
     if (life[i] <= 0 || px[i] < -20 || px[i] > W + 20 || py[i] < -20 || py[i] > H + 20) spawn(i);
   }
   f.lineWidth = Math.max(0.8, 1.05 * S);
   for (let g = -1; g < NS; g++) {
-    f.beginPath();
-    for (let i = 0; i < N; i++) if (aff[i] === g) { f.moveTo(ox[i], oy[i]); f.lineTo(px[i], py[i]); }
-    f.strokeStyle = g < 0 ? `rgba(96,128,255,${0.32 + 0.14 * Math.min(1, E)})` : rgba(g, 0.62);
-    f.stroke();
+    for (let tr = 0; tr < 3; tr++) {
+      const am = tr === 0 ? 0.3 : tr === 1 ? 0.65 : 1;
+      f.beginPath();
+      for (let i = 0; i < N; i++) if (aff[i] === g && tier[i] === tr) { f.moveTo(ox[i], oy[i]); f.lineTo(px[i], py[i]); }
+      f.strokeStyle = g < 0 ? `rgba(96,128,255,${(0.32 + 0.14 * Math.min(1, E)) * am})` : rgba(g, 0.62 * am);
+      f.stroke();
+    }
   }
 
   // --- HUD
@@ -276,8 +288,8 @@ function frame(now) {
   }
   if (h.createConicGradient) {
     const sw = T * 0.9, cg = h.createConicGradient(sw, 0, 0);
-    cg.addColorStop(0, 'rgba(90,200,255,0)'); cg.addColorStop(0.86, 'rgba(90,200,255,0)');
-    cg.addColorStop(1, `rgba(120,220,255,${0.10 + 0.08 * Math.min(1, E)})`);
+    cg.addColorStop(0, 'rgba(90,200,255,0)'); cg.addColorStop(0.78, 'rgba(90,200,255,0)');
+    cg.addColorStop(0.985, `rgba(120,220,255,${0.10 + 0.08 * Math.min(1, E)})`); cg.addColorStop(1, 'rgba(90,200,255,0)');
     h.fillStyle = cg; h.beginPath(); h.ellipse(0, 0, L.rx * 1.12, L.ry * 1.12, 0, 0, 6.2832); h.fill();
   }
   h.restore();
@@ -286,7 +298,7 @@ function frame(now) {
   for (let i = 0; i < NS; i++) {
     const nd = nodes[i], c = ctrl(nd, 0.25);
     h.strokeStyle = rgba(i, 0.07 + Math.min(0.5, heat[i] * 0.4)); h.lineWidth = (0.8 + heat[i] * 1.6) * S;
-    h.setLineDash([5 * S, 7 * S]); h.lineDashOffset = -T * (20 + heat[i] * 90);
+    h.setLineDash([5 * S, 7 * S]); h.lineDashOffset = -dashPh[i];
     h.beginPath(); h.moveTo(L.cx, L.cy); h.quadraticCurveTo(c[0], c[1], nd.x, nd.y); h.stroke();
   }
   h.setLineDash([]);
@@ -305,7 +317,8 @@ function frame(now) {
     const nd = nodes[p.n], c = ctrl(nd, p.bend);
     for (let j = 0; j < 6; j++) {
       const tt = Math.max(0, p.t - j * 0.022), q = qpt(nd, c, p.back ? 1 - tt : tt);
-      h.fillStyle = p.back ? `rgba(255,255,255,${0.75 - j * 0.12})` : rgba(p.n, 0.95 - j * 0.15);
+      const fa = Math.min(1, p.t * 7, (1 - p.t) * 7);
+      h.fillStyle = p.back ? `rgba(255,255,255,${(0.75 - j * 0.12) * fa})` : rgba(p.n, (0.95 - j * 0.15) * fa);
       h.beginPath(); h.arc(q[0], q[1], Math.max(0.6, (3.2 - j * 0.45) * S), 0, 6.2832); h.fill();
     }
   }
@@ -366,7 +379,7 @@ function frame(now) {
   const rings = [[0.72, 1.1, 0.7, 1.6], [0.64, -0.8, 2.1, 1.1], [0.56, 1.7, 4.0, 0.7], [0.72, 1.1, 3.9, 1.2], [0.64, -0.8, 5.2, 0.6]];
   for (const [rr, sp2, ph, ln] of rings) {
     h.strokeStyle = `rgba(150,190,255,${0.3 + mix * 0.4})`; h.lineWidth = Math.max(1, cr * 0.028);
-    const a0 = T * sp2 * (0.5 + E) * 0.6 + ph; h.beginPath(); h.arc(0, 0, cr * rr, a0, a0 + ln); h.stroke();
+    const a0 = ringPh * sp2 + ph; h.beginPath(); h.arc(0, 0, cr * rr, a0, a0 + ln); h.stroke();
   }
   // machine telemetry arcs (real CPU / RAM / network / disk) + tools-engaged ring
   const TQ = [['cpu', 0.7854, '#35e0ff'], ['mem', 2.3562, '#9d6bff'], ['net', 3.927, '#3cf2a0'], ['disk', 5.4978, '#ffd23f']];
@@ -426,7 +439,8 @@ function frame(now) {
     h.textAlign = 'left'; h.textBaseline = 'top';
     const cw = tf * 0.56, maxc = Math.max(8, Math.floor(wAvail / cw));
     for (let k = 0; k < Math.min(rows, ticker.length); k++) {
-      const e = ticker[k], fade = Math.max(0.16, 1 - k / (rows + 1)), y = y0 + k * (side ? lh * 2.25 : lh);
+      const rowH2 = side ? lh * 2.25 : lh, tin = ticker[0].born ? Math.min(1, (now - ticker[0].born) / 320) : 1;
+      const e = ticker[k], fade = Math.max(0.16, 1 - k / (rows + 1)) * (k === 0 ? tin : 1), y = y0 + k * rowH2 - Math.pow(1 - tin, 3) * rowH2;
       const ts = `${pad(e.at.getHours())}:${pad(e.at.getMinutes())}:${pad(e.at.getSeconds())}`;
       h.font = `700 ${tf}px ${FONT_MONO}`;
       if (k === 0 && e.born && now - e.born < 900) { h.fillStyle = rgba(e.i, 0.16 * (1 - (now - e.born) / 900)); h.fillRect(0, y - 3, side ? L.tickW : W, (side ? lh * 2 : lh) + 3); }
@@ -468,25 +482,30 @@ function frame(now) {
     const y0 = H - L.heatH, labW = showText && W >= 380 ? 62 * S : 0, gap = 1, cellW = Math.max(3, 5.5 * S);
     const cols = Math.min(HCOLS - 1, Math.floor((W - labW - 8) / cellW)), eh = L.heatH * 0.2, gy = y0 + eh + 3, rowH = (L.heatH - eh - 7) / NS;
     h.fillStyle = 'rgba(4,5,12,0.72)'; h.fillRect(0, y0 - 2, W, L.heatH + 2);
-    const sub = (now - lastCol) / 400;
+    const sub = Math.min(1, (now - lastCol) / 400);
     for (let i = 0; i < NS; i++) {
       for (let c = 0; c < cols; c++) {
         const v = hist[i][(histHead - c + HCOLS * 2) % HCOLS];
-        const x = W - 4 - (c + 1) * cellW;
+        const x = W - 4 - (c + 1 + sub) * cellW;
+        if (x < labW + 2) continue;
+        h.globalAlpha = Math.min(1, (x - labW - 2) / (cellW * 5));
         h.fillStyle = v > 0.015 ? ramp(0.14 + v * 0.86) : 'rgba(40,36,80,0.35)';
         h.fillRect(x, gy + i * rowH, cellW - gap, Math.max(1, rowH - gap));
       }
+      h.globalAlpha = 1;
+      { const lv = Math.min(1, acc[i] * 0.55 + heat[i] * 0.35), lw = Math.max(0, sub * cellW - gap);   // bucket still filling
+        h.fillStyle = lv > 0.015 ? ramp(0.14 + lv * 0.86) : 'rgba(40,36,80,0.35)';
+        if (lw > 0) h.fillRect(W - 4 - sub * cellW, gy + i * rowH, lw, Math.max(1, rowH - gap)); }
       if (labW && rowH >= 6.5) {
         h.font = `600 ${Math.max(6, Math.min(rowH * 0.95, 8.4 * S))}px ${FONT_UI}`; h.textAlign = 'right'; h.textBaseline = 'middle';
         h.fillStyle = rgba(i, 0.5 + Math.min(0.5, heat[i])); h.fillText(SYS[i][0], labW - 4, gy + i * rowH + rowH / 2);
       }
     }
-    h.beginPath(); h.moveTo(W - 4, y0 + eh);
-    for (let c = 0; c < cols; c++) h.lineTo(W - 4 - (c + 0.5) * cellW, y0 + eh - energyHist[(histHead - c + HCOLS * 2) % HCOLS] * eh * 0.95);
-    h.lineTo(W - 4 - cols * cellW, y0 + eh); h.closePath();
+    h.beginPath(); h.moveTo(W - 4, y0 + eh); h.lineTo(W - 4, y0 + eh - Math.min(1, E / 1.8) * eh * 0.95);
+    for (let c = 0; c < cols; c++) h.lineTo(W - 4 - (c + 0.5 + sub) * cellW, y0 + eh - energyHist[(histHead - c + HCOLS * 2) % HCOLS] * eh * 0.95);
+    h.lineTo(W - 4 - (cols - 0.5 + sub) * cellW, y0 + eh); h.closePath();
     const eg = h.createLinearGradient(0, y0, 0, y0 + eh); eg.addColorStop(0, 'rgba(255,90,170,0.75)'); eg.addColorStop(1, 'rgba(90,120,255,0.08)');
     h.fillStyle = eg; h.fill();
-    h.fillStyle = `rgba(255,255,255,${0.5 * (1 - sub)})`; h.fillRect(W - 4 - cellW, gy, cellW - gap, rowH * NS - gap);
   }
 
   if (showText && L.heatH && now < hintUntil && W > 420) {
