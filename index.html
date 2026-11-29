@@ -56,10 +56,13 @@ const NMAX = 2600;
 const px = new Float32Array(NMAX), py = new Float32Array(NMAX), ox = new Float32Array(NMAX), oy = new Float32Array(NMAX),
       vx = new Float32Array(NMAX), vy = new Float32Array(NMAX), life = new Float32Array(NMAX), aff = new Int8Array(NMAX), age = new Float32Array(NMAX), tier = new Uint8Array(NMAX);
 let N = 0;
+const TH = 14, hx = new Float32Array(NMAX * TH), hy = new Float32Array(NMAX * TH), trailPaths = new Array(99);
+let hHead = 0, trailN = TH - 1, slow = 0;
+function setHist(i) { const o = i * TH; for (let k = 0; k < TH; k++) { hx[o + k] = px[i]; hy[o + k] = py[i]; } }
 function spawn(i) {
   const a = Math.random() * 6.283, r = (0.25 + Math.random() * 0.95);
   px[i] = ox[i] = L.cx + Math.cos(a) * L.rx * r; py[i] = oy[i] = L.cy + Math.sin(a) * L.ry * r;
-  vx[i] = vy[i] = 0; life[i] = 200 + Math.random() * 500; aff[i] = -1; age[i] = 0;
+  vx[i] = vy[i] = 0; life[i] = 200 + Math.random() * 500; aff[i] = -1; age[i] = 0; setHist(i);
 }
 // One particle joins the stream to node n. Only idle ambient particles are recruited (preferring
 // ones that are already faded), so a running stream is never yanked back to the core.
@@ -72,7 +75,7 @@ function emitOne(n) {
     const sp = (2 + Math.random() * 4) * S, j2 = (Math.random() - 0.5) * 1.1;
     px[i] = ox[i] = L.cx + (Math.random() - 0.5) * L.core * 0.8; py[i] = oy[i] = L.cy + (Math.random() - 0.5) * L.core * 0.8;
     vx[i] = (dx / d) * sp - (dy / d) * sp * j2; vy[i] = (dy / d) * sp + (dx / d) * sp * j2;
-    aff[i] = n; life[i] = 110 + Math.random() * 160; age[i] = 0; nStream++;
+    aff[i] = n; life[i] = 110 + Math.random() * 160; age[i] = 0; nStream++; setHist(i);
   }
 }
 
@@ -254,7 +257,8 @@ function frame(now) {
 
   // --- particle field (trails on fx canvas)
   f.globalCompositeOperation = 'source-over';
-  f.fillStyle = `rgba(4,5,12,${0.115 + 0.03 * Math.min(1, E)})`; f.fillRect(0, 0, W, H);
+  f.fillStyle = '#04050c'; f.fillRect(0, 0, W, H);          // full clear every frame: no accumulation, no ghosts
+  hHead = (hHead + 1) % TH;
   f.globalCompositeOperation = 'lighter';
   const fk = 0.011 / S, spd = (0.32 + E * 0.9) * S, damp = Math.pow(0.93, dt);
   nStream = 0;
@@ -274,16 +278,30 @@ function frame(now) {
     px[i] += vx[i] * dt; py[i] += vy[i] * dt; life[i] -= dt; age[i] += dt;
     { const v = Math.min(age[i] / 20, life[i] / 30); tier[i] = v < 0.34 ? 0 : v < 0.67 ? 1 : 2; }
     if (life[i] <= 0 || px[i] < -20 || px[i] > W + 20 || py[i] < -20 || py[i] > H + 20) spawn(i);
+    hx[i * TH + hHead] = px[i]; hy[i * TH + hHead] = py[i];
   }
-  for (let g = -1; g < NS; g++) {
-    for (let tr = 0; tr < 3; tr++) {
-      const am = tr === 0 ? 0.3 : tr === 1 ? 0.65 : 1;
-      f.beginPath();
-      for (let i = 0; i < N; i++) if (aff[i] === g && tier[i] === tr) { f.moveTo(ox[i], oy[i]); f.lineTo(px[i], py[i]); }
-      f.lineWidth = Math.max(0.8, (g < 0 ? 1.05 : 1.6) * S);
-      f.strokeStyle = g < 0 ? `rgba(104,136,255,${(0.42 + 0.18 * Math.min(1, E)) * am})` : rgba(g, 0.92 * am);
-      f.stroke();
+  // adapt trail length to the machine: shorten if frames run slow, restore when there is headroom
+  slow += (dt - slow) * 0.02;
+  if (slow > 1.6 && trailN > 6) { trailN--; slow = 1.2; } else if (slow < 1.08 && trailN < TH - 1) { trailN++; slow = 1.2; }
+  for (let q = 0; q < 99; q++) trailPaths[q] = new Path2D();
+  const b1 = Math.max(2, (trailN * 0.3) | 0), b2 = Math.max(4, (trailN * 0.65) | 0);
+  for (let i = 0; i < N; i++) {
+    const base = ((aff[i] + 1) * 3 + tier[i]) * 3, o = i * TH;
+    let x0 = hx[o + hHead], y0 = hy[o + hHead], band = 0, pth = trailPaths[base];
+    pth.moveTo(x0, y0);
+    for (let j = 1; j <= trailN; j++) {
+      const k = (hHead - j + TH * 2) % TH, x1 = hx[o + k], y1 = hy[o + k];
+      const nb = j <= b1 ? 0 : j <= b2 ? 1 : 2;
+      if (nb !== band) { band = nb; pth = trailPaths[base + band]; pth.moveTo(x0, y0); }
+      pth.lineTo(x1, y1); x0 = x1; y0 = y1;
     }
+  }
+  const TA = [0.3, 0.65, 1], BA = [1, 0.5, 0.2], amb = 0.5 + 0.2 * Math.min(1, E);
+  for (let q = 0; q < 99; q++) {
+    const g = ((q / 9) | 0) - 1, a = TA[((q / 3) | 0) % 3] * BA[q % 3];
+    f.lineWidth = Math.max(0.8, (g < 0 ? 1.05 : 1.6) * S * (q % 3 === 2 ? 0.8 : 1));
+    f.strokeStyle = g < 0 ? `rgba(104,136,255,${amb * a})` : rgba(g, a);
+    f.stroke(trailPaths[q]);
   }
 
   // --- HUD
